@@ -32,6 +32,10 @@ compilarlo tú mismo.
 
 Abajo lleva la cuenta del día y los días seguidos que llevas sin fallar.
 
+La **✕ no cierra el programa**, lo manda al icono de la bandeja y sigue
+vigilando. Para cerrarlo de verdad: clic derecho en el icono → Salir. Y solo
+deja abrir una copia a la vez.
+
 | Antes de empezar | Cuando te vas |
 |---|---|
 | ![Pantalla inicial](docs/01-listo.png) | ![Pausa forzada](docs/03-pausa-forzada.png) |
@@ -55,7 +59,22 @@ aguanta sin que toques nada antes de cortarte —súbelo a 180 si lees PDFs
 largos— y la lista de apps distractoras.
 
 Ojo: **`whatsapp` viene en la lista**. Quítalo si lo ocupas para tareas en
-grupo.
+grupo, o mejor déjalo y confía en las excepciones.
+
+### Excepciones
+
+En `excepciones` pones palabras que **anulan la lista negra**. Si el título de
+la ventana contiene una de ellas, no te interrumpe aunque la app esté prohibida:
+
+| Ventana | Qué pasa |
+|---|---|
+| `Clase 5 - Electrónica digital - YouTube` | te deja, por `clase` |
+| `Funny cat compilation - YouTube` | te corta |
+| `Grupo tarea Electrónica - WhatsApp` | te deja, por `tarea` |
+| `WhatsApp` a secas | te corta |
+
+Así una clase grabada o el grupo de la carrera siguen contando como trabajo.
+Agrégale los nombres de tus cursos.
 
 Cada bloque queda guardado en `historial.csv` por si quieres ver a qué horas
 rindes de verdad.

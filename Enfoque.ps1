@@ -29,6 +29,13 @@ if ([string]::IsNullOrWhiteSpace($AppDir)) {
 $ConfigPath = Join-Path $AppDir 'config.json'
 $LogPath    = Join-Path $AppDir 'historial.csv'
 
+# Una sola instancia: dos copias a la vez se pelean por pausar y reanudar la
+# musica, y ademas confunden (crees que vigila la que ya cerraste).
+if (-not $SelfTest -and -not $Capturas) {
+    $script:Mutex = New-Object System.Threading.Mutex($false, 'Local\EnfoqueApp')
+    if (-not $script:Mutex.WaitOne(0)) { exit 0 }
+}
+
 # ---------------------------------------------------------------------------
 # 1. Win32: inactividad, ventana en primer plano, comandos multimedia
 # ---------------------------------------------------------------------------
@@ -109,6 +116,14 @@ $defaults = [ordered]@{
     minimizarABandeja           = $true
     ventanaX                    = -1
     ventanaY                    = -1
+    # Si el titulo de la ventana contiene alguna de estas, NO cuenta como
+    # distraccion aunque coincida con la lista negra.
+    excepciones                 = @(
+        'clase','tutorial','curso','conferencia','laboratorio','practica',
+        'tarea','examen','proyecto','investigacion','documentacion',
+        'universidad','umg','ingenieria','electronica','calculo','fisica',
+        'programacion', 'stack overflow','github','moodle','classroom','drive'
+    )
     appsDistractoras            = @(
         'youtube','tiktok','instagram','facebook','twitter','x.com','reddit',
         'netflix','twitch','disney','prime video','whatsapp','telegram',
@@ -242,6 +257,14 @@ function Get-DistractionName {
     try { $proc = (Get-Process -Id $wpid -ErrorAction SilentlyContinue).ProcessName } catch { }
     $hay = ("$title $proc").ToLowerInvariant()
     if ([string]::IsNullOrWhiteSpace($hay)) { return $null }
+
+    # Las excepciones ganan siempre: una clase grabada en YouTube o el grupo de
+    # la carrera en WhatsApp siguen siendo trabajo. Si el titulo de la ventana
+    # contiene una de estas palabras, no cuenta como distraccion.
+    foreach ($e in $script:cfg.excepciones) {
+        if ([string]::IsNullOrWhiteSpace($e)) { continue }
+        if ($hay.Contains(([string]$e).ToLowerInvariant())) { return $null }
+    }
 
     foreach ($k in $script:cfg.appsDistractoras) {
         if ([string]::IsNullOrWhiteSpace($k)) { continue }
@@ -847,7 +870,18 @@ $BtnSkip.Add_Click({
 $BtnStop.Add_Click({ Stop-Session })
 
 $BtnMin.Add_Click({ $win.WindowState = 'Minimized' })
-$BtnClose.Add_Click({ $win.Close() })
+
+# La X esconde a la bandeja en vez de cerrar: cerrarla por accidente y creer que
+# te sigue vigilando es el peor fallo posible en una app como esta.
+# Para cerrarla de verdad: clic derecho en el icono de la bandeja -> Salir.
+$BtnClose.Add_Click({
+    if ($script:Tray) {
+        $win.Hide()
+        Show-Balloon 'Enfoque sigue corriendo' 'Para cerrarlo del todo: clic derecho en este icono y Salir.'
+    } else {
+        $win.Close()
+    }
+})
 
 $win.Add_StateChanged({
     if ($win.WindowState -eq 'Minimized' -and $script:Tray) {
