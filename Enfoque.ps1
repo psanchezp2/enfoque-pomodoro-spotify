@@ -72,6 +72,29 @@ public static class Win32Focus
     public static IntPtr Foreground() { return GetForegroundWindow(); }
     public static bool Alive(IntPtr h) { return h != IntPtr.Zero && IsWindow(h); }
 
+    // Ventanas visibles con titulo, para localizar la pestana del navegador
+    // que esta reproduciendo musica.
+    private delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+
+    public static string[] Ventanas()
+    {
+        var lista = new System.Collections.Generic.List<string>();
+        EnumWindows(delegate(IntPtr h, IntPtr l)
+        {
+            if (!IsWindowVisible(h)) return true;
+            StringBuilder sb = new StringBuilder(512);
+            GetWindowTextW(h, sb, sb.Capacity);
+            if (sb.Length == 0) return true;
+            uint pid = 0;
+            GetWindowThreadProcessId(h, out pid);
+            lista.Add(h.ToInt64() + "|" + pid + "|" + sb.ToString());
+            return true;
+        }, IntPtr.Zero);
+        return lista.ToArray();
+    }
+
     public static uint WindowPid(IntPtr h)
     {
         uint pid = 0;
@@ -100,6 +123,70 @@ public static class Win32Focus
 $APPCOMMAND_PLAY  = 46
 $APPCOMMAND_PAUSE = 47
 
+# Medidor de sonido del sistema. Hace falta porque los navegadores tratan los
+# comandos de PAUSA y PLAY como un unico interruptor: mandan lo mismo cualquiera
+# de los dos. Sin saber si de verdad esta sonando algo, "pausar" podria arrancar
+# musica sola. Medido en Chrome: 0 -> 0.28 -> 0 -> 0.40 con el mismo comando.
+if (-not ('AudioPico' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+internal class MMDevEnum { }
+
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),
+ InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMDeviceEnumerator {
+    int EnumAudioEndpoints(int flujo, int mascara, out IntPtr col);
+    int GetDefaultAudioEndpoint(int flujo, int rol, out IMMDevice dev);
+}
+
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"),
+ InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMDevice {
+    int Activate(ref Guid iid, int ctx, IntPtr param,
+                 [MarshalAs(UnmanagedType.IUnknown)] out object obj);
+}
+
+[ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"),
+ InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioMeter { int GetPeakValue(out float pico); }
+
+public static class AudioPico
+{
+    public static float Ahora()
+    {
+        try {
+            var en = (IMMDeviceEnumerator)(new MMDevEnum());
+            IMMDevice dev;
+            if (en.GetDefaultAudioEndpoint(0, 1, out dev) != 0) return 0f;
+            Guid iid = typeof(IAudioMeter).GUID;
+            object obj;
+            if (dev.Activate(ref iid, 1, IntPtr.Zero, out obj) != 0) return 0f;
+            float p;
+            ((IAudioMeter)obj).GetPeakValue(out p);
+            return p;
+        } catch { return 0f; }
+    }
+
+    // El pico instantaneo pasa por cero entre notas, asi que se toma el maximo
+    // de una ventana corta.
+    public static float Maximo(int ms)
+    {
+        float m = 0f;
+        int t = Environment.TickCount;
+        while (Environment.TickCount - t < ms) {
+            float v = Ahora();
+            if (v > m) m = v;
+            System.Threading.Thread.Sleep(25);
+        }
+        return m;
+    }
+}
+'@
+}
+
 # ---------------------------------------------------------------------------
 # 2. Configuracion
 # ---------------------------------------------------------------------------
@@ -115,6 +202,10 @@ $defaults = [ordered]@{
     segundosGraciaDistraccion   = 5
     segundosAntesDeCortina      = 20
     controlarSpotify            = $true
+    controlarNavegador          = $true   # pausar tambien YouTube y compania
+    reproductoresWeb            = @(
+        'youtube','soundcloud','deezer','bandcamp','apple music','spotify'
+    )
     arrancarMusicaAlIniciar     = $true
     siempreAlFrente             = $true
     modoEstricto                = $true   # cortina a pantalla completa al distraerte
@@ -249,23 +340,75 @@ function Get-SpotifyTrack {
     return $t
 }
 
-function Suspend-Music {
-    if (-not $script:cfg.controlarSpotify) { return }
-    $h = Get-SpotifyWindow
-    if ([Win32Focus]::Alive($h) -and (Test-SpotifyPlaying)) {
-        [Win32Focus]::AppCommand($h, $APPCOMMAND_PAUSE)
-        $script:MusicPausedByApp = $true
+# --- Musica en el navegador (YouTube y compania) ---------------------------
+# Los navegadores no distinguen PAUSA de PLAY: ambos mensajes son el mismo
+# interruptor. Por eso aqui hay que mirar el medidor de sonido antes y despues,
+# en vez de fiarse del comando. Y por eso se hace DESPUES de pausar Spotify:
+# asi lo que siga sonando solo puede venir del navegador.
+$script:NavHwnd = [IntPtr]::Zero
+$UMBRAL_SONIDO  = 0.004
+
+function Get-VentanaMusicaWeb {
+    foreach ($w in [Win32Focus]::Ventanas()) {
+        $p = $w -split '\|', 3
+        if ($p.Count -lt 3) { continue }
+        $t = $p[2].ToLowerInvariant()
+        foreach ($r in $script:cfg.reproductoresWeb) {
+            if ([string]::IsNullOrWhiteSpace($r)) { continue }
+            if ($t.Contains(([string]$r).ToLowerInvariant())) {
+                return [IntPtr][int64]$p[0]
+            }
+        }
+    }
+    return [IntPtr]::Zero
+}
+
+function Suspend-MusicaWeb {
+    if (-not $script:cfg.controlarNavegador) { return }
+    $h = Get-VentanaMusicaWeb
+    if (-not [Win32Focus]::Alive($h)) { return }
+    if ([AudioPico]::Maximo(250) -lt $UMBRAL_SONIDO) { return }   # no suena: no tocar
+
+    [Win32Focus]::AppCommand($h, $APPCOMMAND_PAUSE)
+    # Medido en Chrome: el sonido no cae a cero de golpe, se desvanece en unos
+    # 600 ms (0.66 -> 0.40 -> 0.26 -> 0). Comprobar antes daba falso negativo y
+    # el codigo "deshacia" una pausa que si habia funcionado.
+    Start-Sleep -Milliseconds 800
+    if ([AudioPico]::Maximo(350) -lt $UMBRAL_SONIDO) {
+        $script:NavHwnd = $h          # confirmado que lo callamos nosotros
+    } else {
+        [Win32Focus]::AppCommand($h, $APPCOMMAND_PAUSE)   # no era el: deshacer
     }
 }
 
-function Resume-Music {
-    if (-not $script:cfg.controlarSpotify) { return }
-    if (-not $script:MusicPausedByApp) { return }
-    $h = Get-SpotifyWindow
-    if ([Win32Focus]::Alive($h) -and -not (Test-SpotifyPlaying)) {
-        [Win32Focus]::AppCommand($h, $APPCOMMAND_PLAY)
+function Resume-MusicaWeb {
+    if (-not [Win32Focus]::Alive($script:NavHwnd)) { $script:NavHwnd = [IntPtr]::Zero; return }
+    if ([AudioPico]::Maximo(200) -lt $UMBRAL_SONIDO) {
+        [Win32Focus]::AppCommand($script:NavHwnd, $APPCOMMAND_PLAY)
     }
-    $script:MusicPausedByApp = $false
+    $script:NavHwnd = [IntPtr]::Zero
+}
+
+function Suspend-Music {
+    if ($script:cfg.controlarSpotify) {
+        $h = Get-SpotifyWindow
+        if ([Win32Focus]::Alive($h) -and (Test-SpotifyPlaying)) {
+            [Win32Focus]::AppCommand($h, $APPCOMMAND_PAUSE)
+            $script:MusicPausedByApp = $true
+        }
+    }
+    Suspend-MusicaWeb
+}
+
+function Resume-Music {
+    if ($script:cfg.controlarSpotify -and $script:MusicPausedByApp) {
+        $h = Get-SpotifyWindow
+        if ([Win32Focus]::Alive($h) -and -not (Test-SpotifyPlaying)) {
+            [Win32Focus]::AppCommand($h, $APPCOMMAND_PLAY)
+        }
+        $script:MusicPausedByApp = $false
+    }
+    Resume-MusicaWeb
 }
 
 function Start-Music {
@@ -1137,6 +1280,22 @@ if ($SelfTest) {
     Write-Host ("Spotify: hwnd={0} sonando={1} pista={2}" -f `
         (Get-SpotifyWindow), (Test-SpotifyPlaying), (Get-SpotifyTrack))
     Write-Host ("Inactividad: {0}s | racha: {1}d" -f [Win32Focus]::IdleSeconds(), (Get-Streak))
+    $vw = Get-VentanaMusicaWeb
+    Write-Host ("Audio: ventanas={0} pico={1} reproductorWeb={2}" -f `
+        ([Win32Focus]::Ventanas().Count), [math]::Round([AudioPico]::Maximo(400), 4), $vw)
+
+    # Si hay musica sonando en el navegador, se comprueba el viaje completo:
+    # callarla y devolverla. Si no hay, se salta sin ruido.
+    if ([Win32Focus]::Alive($vw) -and [AudioPico]::Maximo(300) -ge $UMBRAL_SONIDO) {
+        Suspend-MusicaWeb
+        $pPausa = [AudioPico]::Maximo(500)
+        Resume-MusicaWeb
+        Start-Sleep -Milliseconds 600
+        $pVuelta = [AudioPico]::Maximo(500)
+        Write-Host ("Navegador: callado={0} (pico {1})  devuelto={2} (pico {3})" -f `
+            ($pPausa -lt $UMBRAL_SONIDO), [math]::Round($pPausa, 4),
+            ($pVuelta -ge $UMBRAL_SONIDO), [math]::Round($pVuelta, 4))
+    }
     $st = Get-TodayStats
     Write-Host ("Hoy: {0} bloques, {1} min, {2} distracciones" -f $st.Bloques, $st.Minutos, $st.Distracciones)
 

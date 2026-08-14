@@ -91,8 +91,13 @@ título lo delate: `youtube music`, `lofi`, `playlist`, `full album`, `- topic`,
 `para estudiar`, `ruido blanco` y unas cuantas más ya vienen como excepción.
 Un `Lofi hip hop radio - YouTube` te deja en paz; un `MrBeast challenge` no.
 
-Lo que **no** hace todavía es pausarte YouTube cuando te levantas — eso solo
-funciona con Spotify de escritorio.
+**Y sí, también te lo pausa cuando te levantas**, igual que a Spotify. Tiene
+truco: los navegadores no distinguen "pausa" de "play", los dos mensajes son el
+mismo interruptor, así que a ciegas podría arrancarte música sola. Para evitarlo
+mira el medidor de sonido de Windows: solo manda el interruptor si de verdad
+está sonando algo, y comprueba después que se calló. Si no, lo deshace.
+
+Se apaga con `controlarNavegador: false`.
 
 ### Cómo escribir una regla
 

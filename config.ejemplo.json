@@ -8,6 +8,15 @@
     "segundosGraciaDistraccion":  5,
     "segundosAntesDeCortina":  20,
     "controlarSpotify":  true,
+    "controlarNavegador":  true,
+    "reproductoresWeb":  [
+                             "youtube",
+                             "soundcloud",
+                             "deezer",
+                             "bandcamp",
+                             "apple music",
+                             "spotify"
+                         ],
     "arrancarMusicaAlIniciar":  true,
     "siempreAlFrente":  true,
     "modoEstricto":  true,
