@@ -3,10 +3,9 @@
 #
 #  Regla central: la musica solo suena mientras trabajas.
 #  Si te levantas o te vas a una app distractora, Spotify se pausa,
-#  el reloj se congela y (en modo duro) cae una cortina en pantalla.
+#  el reloj se congela y (en modo estricto) cae una cortina en pantalla.
 #
-#  Extras: meta por bloque, racha de dias, icono en la bandeja,
-#  y dos ayudas opcionales con Gemini (plan de tarea y coach del historial).
+#  Extras: meta por bloque, racha de dias e icono en la bandeja.
 #
 #  No instala nada. Windows 11 + PowerShell 5.1.
 # ============================================================================
@@ -106,13 +105,10 @@ $defaults = [ordered]@{
     controlarSpotify            = $true
     arrancarMusicaAlIniciar     = $true
     siempreAlFrente             = $true
-    modoDuro                    = $true   # cortina a pantalla completa al distraerte
+    modoEstricto                    = $true   # cortina a pantalla completa al distraerte
     minimizarABandeja           = $true
     ventanaX                    = -1
     ventanaY                    = -1
-    geminiApiKey                = ''      # opcional: pega aqui tu llave de Google AI Studio
-    geminiModelo                = 'gemini-2.5-flash'
-    bloquesPorPlan              = 4
     appsDistractoras            = @(
         'youtube','tiktok','instagram','facebook','twitter','x.com','reddit',
         'netflix','twitch','disney','prime video','whatsapp','telegram',
@@ -129,6 +125,11 @@ function Import-Config {
             $raw = Get-Content -Raw -Encoding UTF8 $ConfigPath | ConvertFrom-Json
             foreach ($p in $raw.PSObject.Properties) {
                 if ($cfg.ContainsKey($p.Name)) { $cfg[$p.Name] = $p.Value }
+            }
+            # antes se llamaba modoDuro: respetar la eleccion de quien ya lo tenia
+            $viejo = $raw.PSObject.Properties['modoDuro']
+            if ($viejo -and -not $raw.PSObject.Properties['modoEstricto']) {
+                $cfg['modoEstricto'] = $viejo.Value
             }
         } catch {
             [System.Windows.MessageBox]::Show(
@@ -332,139 +333,12 @@ function Get-Streak {
 Update-LogSchema
 
 # ---------------------------------------------------------------------------
-# 6. Gemini (opcional) - corre en un runspace aparte para no congelar la UI
-# ---------------------------------------------------------------------------
-$script:AiPS     = $null
-$script:AiHandle = $null
-$script:AiKind   = $null
-
-function Test-AiReady { return -not [string]::IsNullOrWhiteSpace([string]$script:cfg.geminiApiKey) }
-
-$AiWorker = {
-    param($key, $prompt, $models)
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
-    $body = @{ contents = @(@{ parts = @(@{ text = $prompt }) }) } | ConvertTo-Json -Depth 8
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
-    $last = 'sin respuesta'
-    foreach ($m in $models) {
-        if ([string]::IsNullOrWhiteSpace($m)) { continue }
-        $uri = 'https://generativelanguage.googleapis.com/v1beta/models/' + $m + ':generateContent'
-        try {
-            $r = Invoke-RestMethod -Method Post -Uri $uri `
-                    -Headers @{ 'x-goog-api-key' = $key } `
-                    -ContentType 'application/json; charset=utf-8' `
-                    -Body $bytes -TimeoutSec 45
-            $t = ($r.candidates[0].content.parts | ForEach-Object { $_.text }) -join ''
-            if (-not [string]::IsNullOrWhiteSpace($t)) { return $t.Trim() }
-            $last = "el modelo $m respondio vacio"
-        } catch {
-            $last = $_.Exception.Message
-        }
-    }
-    return "ERROR: $last"
-}
-
-function Start-AiRequest([string]$kind, [string]$prompt) {
-    if ($script:AiPS) { return }
-    $models = @([string]$script:cfg.geminiModelo, 'gemini-2.5-flash', 'gemini-flash-latest') |
-              Select-Object -Unique
-    $script:AiKind = $kind
-    $script:AiPS = [powershell]::Create()
-    [void]$script:AiPS.AddScript($AiWorker.ToString()).AddArgument([string]$script:cfg.geminiApiKey).
-        AddArgument($prompt).AddArgument($models)
-    $script:AiHandle = $script:AiPS.BeginInvoke()
-}
-
-function Complete-AiRequest {
-    if (-not $script:AiPS -or -not $script:AiHandle.IsCompleted) { return }
-    $text = 'ERROR: fallo la llamada'
-    try { $text = ($script:AiPS.EndInvoke($script:AiHandle) | Select-Object -Last 1) } catch { }
-    try { $script:AiPS.Dispose() } catch { }
-    $kind = $script:AiKind
-    $script:AiPS = $null; $script:AiHandle = $null; $script:AiKind = $null
-
-    if ("$text".StartsWith('ERROR:')) {
-        Show-TextWindow 'Gemini' ("No se pudo consultar.`n`n$text`n`nRevisa geminiApiKey y geminiModelo en config.json.")
-        Update-Render
-        return
-    }
-    if ($kind -eq 'plan') {
-        $script:PlanQueue = @()
-        foreach ($line in ("$text" -split "`n")) {
-            $l = ($line -replace '^\s*[\*\-\d]+[\.\)]?\s*', '').Trim()
-            if ($l.Length -gt 2) { $script:PlanQueue += $l }
-        }
-        if ($script:PlanQueue.Count -gt 0 -and $script:State -eq 'Idle') {
-            $script:Goal = $script:PlanQueue[0]
-            $script:PlanQueue = @($script:PlanQueue | Select-Object -Skip 1)
-            $TxtGoal.Text = $script:Goal
-        }
-        Show-TextWindow 'Plan de la tarea' ("$text`n`n(El primer objetivo ya quedo cargado; los demas entran solos en cada bloque.)")
-    } else {
-        Show-TextWindow 'Coach' $text
-    }
-    Update-Render
-}
-
-function Build-CoachPrompt {
-    $rows = Get-LogRows
-    if ($rows.Count -eq 0) { return $null }
-    $desde = (Get-Date).AddDays(-21).ToString('yyyy-MM-dd')
-    $rows = @($rows | Where-Object { $_.fecha -ge $desde })
-    if ($rows.Count -eq 0) { return $null }
-
-    $porHora = @{}
-    $comp = 0; $aband = 0; $dist = 0; $mins = 0
-    foreach ($r in $rows) {
-        $h = 0
-        if ($r.hora -match '^(\d{1,2}):') { $h = [int]$Matches[1] }
-        if (-not $porHora.ContainsKey($h)) { $porHora[$h] = @{ c = 0; a = 0 } }
-        $m = 0; $d = 0
-        [void][int]::TryParse($r.minutos, [ref]$m)
-        [void][int]::TryParse($r.distracciones, [ref]$d)
-        $mins += $m; $dist += $d
-        if ($r.estado -eq 'completo') { $comp++; $porHora[$h].c++ }
-        else { $aband++; $porHora[$h].a++ }
-    }
-
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine("Datos de las ultimas 3 semanas de un estudiante universitario:")
-    [void]$sb.AppendLine("- Bloques completados: $comp")
-    [void]$sb.AppendLine("- Bloques abandonados o saltados: $aband")
-    [void]$sb.AppendLine("- Minutos totales de trabajo: $mins")
-    [void]$sb.AppendLine("- Interrupciones por distraccion detectadas: $dist")
-    [void]$sb.AppendLine("- Racha actual: $(Get-Streak) dias seguidos")
-    [void]$sb.AppendLine("Rendimiento por hora del dia (hora: completados/abandonados):")
-    foreach ($h in ($porHora.Keys | Sort-Object)) {
-        [void]$sb.AppendLine(("  {0:d2}:00 -> {1}/{2}" -f $h, $porHora[$h].c, $porHora[$h].a))
-    }
-    [void]$sb.AppendLine("")
-    [void]$sb.AppendLine("Analiza estos datos y responde en espanol, en maximo 140 palabras:")
-    [void]$sb.AppendLine("1) A que horas rinde mejor y a cuales peor, con los numeros.")
-    [void]$sb.AppendLine("2) Tres ajustes concretos y accionables para la proxima semana.")
-    [void]$sb.AppendLine("Se directo y concreto, sin listas largas ni palabreria motivacional.")
-    return $sb.ToString()
-}
-
-function Build-PlanPrompt([string]$tarea) {
-    $n = [int]$script:cfg.bloquesPorPlan
-    return @"
-Un estudiante va a trabajar en esta tarea usando bloques de $($script:cfg.minutosEnfoque) minutos:
-"$tarea"
-
-Divide el trabajo en exactamente $n objetivos, uno por bloque, en orden logico.
-Responde SOLO con la lista numerada, sin introduccion ni cierre.
-Cada linea: maximo 55 caracteres, en espanol, empezando con un verbo en infinitivo.
-"@
-}
-
-# ---------------------------------------------------------------------------
-# 7. Interfaz principal
+# 6. Interfaz principal
 # ---------------------------------------------------------------------------
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Enfoque" Height="308" Width="332"
+        Title="Enfoque" Height="274" Width="332"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" WindowStartupLocation="Manual" ShowInTaskbar="True">
   <Window.Resources>
@@ -501,19 +375,12 @@ Cada linea: maximo 55 caracteres, en espanol, empezando con un verbo en infiniti
       <Setter Property="Height" Value="24"/>
       <Setter Property="FontSize" Value="14"/>
     </Style>
-    <Style x:Key="MiniBtn" TargetType="Button" BasedOn="{StaticResource Chip}">
-      <Setter Property="Background" Value="#FF1B2029"/>
-      <Setter Property="Foreground" Value="#FF9AA4B8"/>
-      <Setter Property="Height" Value="27"/>
-      <Setter Property="FontSize" Value="11"/>
-    </Style>
   </Window.Resources>
 
   <Border x:Name="Root" CornerRadius="16" Background="#FF12141A"
           BorderBrush="#FF262C38" BorderThickness="1">
     <Grid Margin="18,12,18,14">
       <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
@@ -568,19 +435,7 @@ Cada linea: maximo 55 caracteres, en espanol, empezando con un verbo en infiniti
                 Content="Parar" Width="58"/>
       </Grid>
 
-      <Grid Grid.Row="6" Margin="0,7,0,0">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="7"/>
-          <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-        <Button x:Name="BtnPlan" Grid.Column="0" Style="{StaticResource MiniBtn}"
-                Content="Planear tarea"/>
-        <Button x:Name="BtnCoach" Grid.Column="2" Style="{StaticResource MiniBtn}"
-                Content="Coach del historial"/>
-      </Grid>
-
-      <TextBlock x:Name="TxtStats" Grid.Row="7" Text="" FontFamily="Segoe UI" FontSize="11"
+      <TextBlock x:Name="TxtStats" Grid.Row="6" Text="" FontFamily="Segoe UI" FontSize="11"
                  Foreground="#FF6B7488" HorizontalAlignment="Center" Margin="0,9,0,0"/>
     </Grid>
   </Border>
@@ -600,8 +455,6 @@ $Bar      = $win.FindName('Bar')
 $BtnMain  = $win.FindName('BtnMain')
 $BtnSkip  = $win.FindName('BtnSkip')
 $BtnStop  = $win.FindName('BtnStop')
-$BtnPlan  = $win.FindName('BtnPlan')
-$BtnCoach = $win.FindName('BtnCoach')
 $BtnMin   = $win.FindName('BtnMin')
 $BtnClose = $win.FindName('BtnClose')
 
@@ -617,7 +470,7 @@ if ($script:cfg.ventanaX -lt 0 -or $script:cfg.ventanaY -lt 0) {
 }
 
 # ---------------------------------------------------------------------------
-# 8. Cortina de modo duro
+# 7. Cortina de modo estricto
 # ---------------------------------------------------------------------------
 [xml]$overlayXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -652,17 +505,17 @@ $OvReason = $overlay.FindName('OvReason')
 $OvTime   = $overlay.FindName('OvTime')
 $OvHint   = $overlay.FindName('OvHint')
 
-$script:HardOffThisBlock = $false
-function Disable-HardMode {
-    $script:HardOffThisBlock = $true
+$script:EstrictoApagado = $false
+function Disable-ModoEstricto {
+    $script:EstrictoApagado = $true
     $overlay.Hide()
 }
 # Salidas: Alt+Tab de vuelta al trabajo (la cortina se va sola porque deja de
 # haber distraccion) o doble clic sobre ella para apagarla el resto del bloque.
-$overlay.Add_MouseDoubleClick({ Disable-HardMode })
+$overlay.Add_MouseDoubleClick({ Disable-ModoEstricto })
 $overlay.Add_KeyDown({
     param($s, $e)
-    if ($e.Key -eq 'Escape') { Disable-HardMode }
+    if ($e.Key -eq 'Escape') { Disable-ModoEstricto }
 })
 # Alt+F4 sobre la cortina la esconde en vez de matarla, pero al salir del
 # programa si debe cerrarse de verdad (si no, el proceso queda colgado).
@@ -673,7 +526,7 @@ $overlay.Add_Closing({
 })
 
 function Show-Overlay {
-    if (-not $script:cfg.modoDuro -or $script:HardOffThisBlock) { return }
+    if (-not $script:cfg.modoEstricto -or $script:EstrictoApagado) { return }
     $OvGoal.Text   = if ($script:Goal) { $script:Goal } else { 'Bloque de concentracion en curso' }
     $OvReason.Text = "$($script:AwayReason)"
     $ts = [TimeSpan]::FromSeconds([math]::Max(0, [math]::Ceiling($script:Remaining)))
@@ -696,45 +549,7 @@ function Show-Overlay {
 function Hide-Overlay { if ($overlay.IsVisible) { $overlay.Hide() } }
 
 # ---------------------------------------------------------------------------
-# 9. Ventana de texto (plan / coach)
-# ---------------------------------------------------------------------------
-function Show-TextWindow([string]$titulo, [string]$texto) {
-    [xml]$tx = @'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Height="380" Width="440" WindowStyle="None" AllowsTransparency="True"
-        Background="Transparent" WindowStartupLocation="CenterScreen" Topmost="True">
-  <Border CornerRadius="14" Background="#FF12141A" BorderBrush="#FF262C38" BorderThickness="1">
-    <Grid Margin="20,16,20,16">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="*"/>
-        <RowDefinition Height="Auto"/>
-      </Grid.RowDefinitions>
-      <TextBlock x:Name="T" Grid.Row="0" FontFamily="Segoe UI" FontSize="13"
-                 FontWeight="SemiBold" Foreground="#FF5EE6A8"/>
-      <TextBox x:Name="B" Grid.Row="1" Margin="0,12,0,12" Background="Transparent"
-               BorderThickness="0" Foreground="#FFD6DCE8" FontFamily="Segoe UI"
-               FontSize="13" TextWrapping="Wrap" IsReadOnly="True"
-               VerticalScrollBarVisibility="Auto"/>
-      <Button x:Name="K" Grid.Row="2" Content="Cerrar" Height="32" Cursor="Hand"
-              Background="#FF232833" Foreground="#FFE7EAF0" BorderThickness="0"
-              FontFamily="Segoe UI"/>
-    </Grid>
-  </Border>
-</Window>
-'@
-    $r = New-Object System.Xml.XmlNodeReader $tx
-    $w = [Windows.Markup.XamlReader]::Load($r)
-    $w.FindName('T').Text = $titulo
-    $w.FindName('B').Text = $texto
-    $w.FindName('K').Add_Click({ $w.Close() })
-    $w.Add_MouseLeftButtonDown({ try { $w.DragMove() } catch { } })
-    $w.ShowDialog() | Out-Null
-}
-
-# ---------------------------------------------------------------------------
-# 10. Bandeja
+# 8. Bandeja
 # ---------------------------------------------------------------------------
 $script:Tray = $null
 if ($script:cfg.minimizarABandeja) {
@@ -762,7 +577,7 @@ function Show-Balloon([string]$titulo, [string]$texto) {
 }
 
 # ---------------------------------------------------------------------------
-# 11. Estado
+# 9. Estado
 # ---------------------------------------------------------------------------
 $script:State              = 'Idle'
 $script:Paused             = $false
@@ -777,7 +592,6 @@ $script:DistractionCounted = $false
 $script:LastTick           = Get-Date
 $script:AlertPlayed        = $false
 $script:Goal               = ''
-$script:PlanQueue          = @()
 $GoalHint = 'Meta de este bloque...'
 
 function Invoke-Sound([string]$file) {
@@ -845,23 +659,14 @@ function Update-Render {
             default {
                 Set-Accent '#FF5EE6A8'
                 $TxtPhase.Text = 'LISTO'
-                if ($script:PlanQueue.Count -gt 0) {
-                    $TxtMsg.Text = "Plan cargado: quedan $($script:PlanQueue.Count) objetivos despues de este."
-                } else {
-                    $TxtMsg.Text = 'Escribe tu meta y pulsa iniciar.'
-                }
+                $TxtMsg.Text   = 'Escribe tu meta y pulsa iniciar.'
             }
         }
     }
 
-    if ($script:AiPS)                  { $TxtMsg.Text = 'Consultando a Gemini...' }
-
     if ($script:State -eq 'Idle')      { $BtnMain.Content = 'Iniciar' }
     elseif ($script:Paused)            { $BtnMain.Content = 'Reanudar' }
     else                               { $BtnMain.Content = 'Pausar' }
-
-    $BtnPlan.IsEnabled  = (-not $script:AiPS)
-    $BtnCoach.IsEnabled = (-not $script:AiPS)
 
     $s = Get-TodayStats
     $racha = Get-Streak
@@ -891,13 +696,8 @@ function Exit-Away {
 }
 
 function Start-Focus {
-    # la meta sale del plan si hay, si no de lo que este escrito
-    if ($script:State -eq 'Idle') {
-        $script:Goal = Get-GoalFromBox
-    } elseif ($script:PlanQueue.Count -gt 0) {
-        $script:Goal = $script:PlanQueue[0]
-        $script:PlanQueue = @($script:PlanQueue | Select-Object -Skip 1)
-    }
+    # al arrancar desde cero la meta sale del recuadro; entre bloques se conserva
+    if ($script:State -eq 'Idle') { $script:Goal = Get-GoalFromBox }
     $TxtGoal.Text = if ($script:Goal) { $script:Goal } else { $GoalHint }
 
     $script:State              = 'Focus'
@@ -909,7 +709,7 @@ function Start-Focus {
     $script:DistractionCounted = $false
     $script:AwayReason         = $null
     $script:AlertPlayed        = $false
-    $script:HardOffThisBlock   = $false
+    $script:EstrictoApagado   = $false
     $script:LastTick           = Get-Date
     Hide-Overlay
     Start-Music
@@ -961,11 +761,9 @@ function Stop-Session {
 }
 
 # ---------------------------------------------------------------------------
-# 12. Bucle
+# 10. Bucle
 # ---------------------------------------------------------------------------
 function Update-Tick {
-    Complete-AiRequest
-
     $now   = Get-Date
     $delta = ($now - $script:LastTick).TotalSeconds
     $script:LastTick = $now
@@ -1017,7 +815,7 @@ $timer.Interval = [TimeSpan]::FromMilliseconds(500)
 $timer.Add_Tick({ Update-Tick })
 
 # ---------------------------------------------------------------------------
-# 13. Eventos
+# 11. Eventos
 # ---------------------------------------------------------------------------
 $TxtGoal.Text = $GoalHint
 $TxtGoal.Add_GotFocus({ if ($TxtGoal.Text -eq $GoalHint) { $TxtGoal.Text = '' } })
@@ -1047,51 +845,6 @@ $BtnSkip.Add_Click({
 })
 
 $BtnStop.Add_Click({ Stop-Session })
-
-$BtnPlan.Add_Click({
-    if (-not (Test-AiReady)) {
-        Show-TextWindow 'Falta la llave de Gemini' @"
-Para el plan de tarea y el coach necesitas una llave gratis de Google AI Studio:
-
-1. Entra a  https://aistudio.google.com/apikey
-2. Inicia sesion con tu cuenta de Google y crea una API key.
-3. Abre config.json (esta junto a este programa) y pega la llave
-   en el campo  "geminiApiKey": ""
-4. Cierra y vuelve a abrir Enfoque.
-
-La llave se queda en tu PC, en ese archivo. Nadie mas la ve.
-Sin llave, todo lo demas del programa funciona igual.
-"@
-        return
-    }
-    $tarea = Get-GoalFromBox
-    if ($tarea.Length -lt 6) {
-        Show-TextWindow 'Planear tarea' 'Escribe primero la tarea en el recuadro de arriba. Por ejemplo: "ensayo de electronica sobre transistores, 4 paginas".'
-        return
-    }
-    Start-AiRequest 'plan' (Build-PlanPrompt $tarea)
-    Update-Render
-})
-
-$BtnCoach.Add_Click({
-    if (-not (Test-AiReady)) {
-        Show-TextWindow 'Falta la llave de Gemini' @"
-El coach necesita una llave gratis de Google AI Studio (https://aistudio.google.com/apikey).
-Pegala en config.json, en el campo "geminiApiKey", y reinicia Enfoque.
-
-Solo se mandan tus numeros de estudio (bloques por hora, abandonos,
-distracciones y racha). No se manda el texto de tus metas ni nada de tu PC.
-"@
-        return
-    }
-    $p = Build-CoachPrompt
-    if (-not $p) {
-        Show-TextWindow 'Coach' 'Todavia no hay historial suficiente. Completa unos cuantos bloques y vuelve.'
-        return
-    }
-    Start-AiRequest 'coach' $p
-    Update-Render
-})
 
 $BtnMin.Add_Click({ $win.WindowState = 'Minimized' })
 $BtnClose.Add_Click({ $win.Close() })
@@ -1182,10 +935,10 @@ if ($Capturas) {
     $win.Hide()
     $OvTitle.Text = 'VUELVE A LA TAREA'
     $OvHint.Text  = 'Alt+Tab de vuelta a tu tarea y esto desaparece solo   ·   doble clic para quitarla este bloque'
-    $script:cfg.modoDuro = $true
+    $script:cfg.modoEstricto = $true
     Show-Overlay
     Sync-Ui
-    Save-Region ([int](($z.Width - 1180) / 2)) ([int](($z.Height - 560) / 2)) 1180 560 '04-modo-duro.png'
+    Save-Region ([int](($z.Width - 1180) / 2)) ([int](($z.Height - 560) / 2)) 1180 560 '04-modo-estricto.png'
 
     $script:Shutting = $true
     $overlay.Close()
@@ -1197,15 +950,13 @@ if ($SelfTest) {
     Write-Host "OK - ventana principal, cortina, bandeja y config cargados."
     Write-Host ("Spotify: hwnd={0} sonando={1} pista={2}" -f `
         (Get-SpotifyWindow), (Test-SpotifyPlaying), (Get-SpotifyTrack))
-    Write-Host ("Inactividad: {0}s | racha: {1}d | llave Gemini: {2}" -f `
-        [Win32Focus]::IdleSeconds(), (Get-Streak), (Test-AiReady))
+    Write-Host ("Inactividad: {0}s | racha: {1}d" -f [Win32Focus]::IdleSeconds(), (Get-Streak))
     $st = Get-TodayStats
     Write-Host ("Hoy: {0} bloques, {1} min, {2} distracciones" -f $st.Bloques, $st.Minutos, $st.Distracciones)
-    Write-Host ("Prompt de coach: {0}" -f $(if (Build-CoachPrompt) { 'construido' } else { 'sin datos aun' }))
 
     # Prueba de la cortina: debe verse y NO robarle el foco a nadie
     $antes = [Win32Focus]::Foreground()
-    $script:cfg.modoDuro = $true
+    $script:cfg.modoEstricto = $true
     $script:AwayReason   = 'Distraccion detectada: youtube'
     $script:Goal         = 'Terminar los 3 ejercicios de algebra booleana'
     $script:Remaining    = 743
@@ -1227,22 +978,6 @@ if ($SelfTest) {
     $vis = $overlay.IsVisible
     Hide-Overlay
     Write-Host ("Cortina: visible={0} | robo el foco={1}" -f $vis, ($antes -ne $despues))
-
-    # Canal con Gemini: con llave invalida debe devolver un ERROR limpio, no reventar
-    if (-not (Test-AiReady)) {
-        $script:cfg.geminiApiKey = 'llave-invalida-de-prueba'
-        Start-AiRequest 'coach' 'responde solo: ok'
-        $t0 = Get-Date
-        while ($script:AiHandle -and -not $script:AiHandle.IsCompleted -and
-               ((Get-Date) - $t0).TotalSeconds -lt 30) { Start-Sleep -Milliseconds 200 }
-        $res = 'sin resultado'
-        if ($script:AiHandle -and $script:AiHandle.IsCompleted) {
-            $res = "$($script:AiPS.EndInvoke($script:AiHandle) | Select-Object -Last 1)"
-        }
-        try { $script:AiPS.Dispose() } catch { }
-        $script:AiPS = $null; $script:AiHandle = $null
-        Write-Host ("Canal Gemini: {0}" -f $res.Substring(0, [Math]::Min(100, $res.Length)))
-    }
 
     if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose() }
     exit 0
