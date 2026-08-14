@@ -78,6 +78,22 @@ contiene una de ellas, no te interrumpe aunque la app esté prohibida:
 Así una clase grabada o el grupo de la carrera siguen contando como trabajo.
 Agrégale los nombres de tus cursos.
 
+### ¿Y si uso YouTube para la música?
+
+Dos cosas:
+
+**Si lo dejas sonando en una pestaña de fondo, nunca te molesta.** El programa
+solo mira la ventana que tienes al frente, así que mientras escribes en Word le
+da igual qué suene detrás.
+
+**Y si te vas a la pestaña a cambiar de canción, tampoco**, siempre que el
+título lo delate: `youtube music`, `lofi`, `playlist`, `full album`, `- topic`,
+`para estudiar`, `ruido blanco` y unas cuantas más ya vienen como excepción.
+Un `Lofi hip hop radio - YouTube` te deja en paz; un `MrBeast challenge` no.
+
+Lo que **no** hace todavía es pausarte YouTube cuando te levantas — eso solo
+funciona con Spotify de escritorio.
+
 ### Cómo escribir una regla
 
 Las dos listas aceptan tres formas. Importa más de lo que parece: buscar la

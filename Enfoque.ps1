@@ -104,7 +104,7 @@ $APPCOMMAND_PAUSE = 47
 # 2. Configuracion
 # ---------------------------------------------------------------------------
 $defaults = [ordered]@{
-    versionConfig               = 3   # sube cuando las listas cambien de fondo
+    versionConfig               = 4   # sube cuando las listas cambien de fondo
     minutosEnfoque              = 25
     minutosDescanso             = 5
     minutosDescansoLargo        = 15
@@ -129,7 +129,12 @@ $defaults = [ordered]@{
         'calculo','algebra','fisica','programacion','algoritmo','compilador',
         'base de datos','estructura de datos',
         'stack overflow','github','moodle','classroom','drive','wikipedia',
-        'freecodecamp','midudev','holamundo','3blue1brown','opencourseware'
+        'freecodecamp','midudev','holamundo','3blue1brown','opencourseware',
+        # Mucha gente usa YouTube de reproductor. Estas frases son bastante
+        # especificas como para no dejar pasar entretenimiento de contrabando.
+        'youtube music','lofi','lo-fi','playlist','full album','album completo',
+        '- topic','nightcore','white noise','brown noise','ruido blanco',
+        'para estudiar','to study','concentracion','concentración'
     )
     # Sintaxis: ver Test-Coincide. Sin prefijo = subcadena (solo para marcas que
     # no colisionan con nada); palabra: = palabra completa; proc= / proc~ = por
@@ -185,10 +190,10 @@ function Import-Config {
             # "linux.com"). Se reemplazan por las nuevas.
             $v = 0
             if ($raw.PSObject.Properties['versionConfig']) { $v = [int]$raw.versionConfig }
-            if ($v -lt 3) {
+            if ($v -lt 4) {
                 $cfg['appsDistractoras'] = $defaults['appsDistractoras']
                 $cfg['excepciones']      = $defaults['excepciones']
-                $cfg['versionConfig']    = 3
+                $cfg['versionConfig']    = 4
             }
         } catch {
             [System.Windows.MessageBox]::Show(
@@ -461,6 +466,12 @@ if ($Pruebas) {
         @('Clase 5 - Electronica digital - YouTube',       'chrome',      $null),
         @('Tutorial de SQL desde cero - YouTube',          'chrome',      $null),
         @('(3) Grupo tarea Electronica - WhatsApp Web',    'chrome',      $null),
+        # --- YouTube usado de reproductor: tampoco debe cortar ---
+        @('Lofi hip hop radio - beats to relax - YouTube', 'chrome',      $null),
+        @('Bad Bunny - Topic - YouTube',                   'chrome',      $null),
+        @('Mi playlist favorita - YouTube',                'chrome',      $null),
+        @('Blinding Lights - YouTube Music',               'chrome',      $null),
+        @('Musica para estudiar 3 horas - YouTube',        'chrome',      $null),
         # --- distracciones: SI debe atrapar ---
         @('(2) Instagram - Google Chrome',                 'chrome',      'instagram'),
         @('WhatsApp',                                      'whatsapp.root', 'whatsapp'),

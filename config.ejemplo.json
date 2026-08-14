@@ -1,5 +1,5 @@
 ﻿{
-    "versionConfig":  3,
+    "versionConfig":  4,
     "minutosEnfoque":  25,
     "minutosDescanso":  5,
     "minutosDescansoLargo":  15,
@@ -50,7 +50,22 @@
                         "midudev",
                         "holamundo",
                         "3blue1brown",
-                        "opencourseware"
+                        "opencourseware",
+                        "youtube music",
+                        "lofi",
+                        "lo-fi",
+                        "playlist",
+                        "full album",
+                        "album completo",
+                        "- topic",
+                        "nightcore",
+                        "white noise",
+                        "brown noise",
+                        "ruido blanco",
+                        "para estudiar",
+                        "to study",
+                        "concentracion",
+                        "concentración"
                     ],
     "appsDistractoras":  [
                              "instagram",
