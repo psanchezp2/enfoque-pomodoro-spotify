@@ -1,0 +1,10 @@
+# Datos personales: la app los genera sola en la carpeta del ejecutable.
+# config.json puede contener la llave de Gemini, asi que nunca se sube.
+config.json
+historial.csv
+
+# Binarios y artefactos de compilacion (el .exe va en Releases)
+Enfoque.exe
+build/icono.ico
+*.pdb
+*.obj
