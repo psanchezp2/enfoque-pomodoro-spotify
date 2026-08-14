@@ -28,6 +28,8 @@ compilarlo tú mismo.
 2. Trabajas 25 minutos.
 3. Si te levantas (90 segundos sin tocar teclado ni mouse) o abres algo de la
    lista negra, se pausa la música y el reloj se detiene. Vuelves y sigue solo.
+   La cortina de pantalla completa espera 20 segundos: pasar de refilón por una
+   app no es una recaída, y castigarlo te haría desconfiar del programa.
 4. Suena la alarma, 5 minutos de descanso, y el siguiente bloque arranca solo.
 
 Abajo lleva la cuenta del día y los días seguidos que llevas sin fallar.
@@ -63,18 +65,39 @@ grupo, o mejor déjalo y confía en las excepciones.
 
 ### Excepciones
 
-En `excepciones` pones palabras que **anulan la lista negra**. Si el título de
-la ventana contiene una de ellas, no te interrumpe aunque la app esté prohibida:
+En `excepciones` pones palabras que **anulan la lista negra**. Si la ventana
+contiene una de ellas, no te interrumpe aunque la app esté prohibida:
 
 | Ventana | Qué pasa |
 |---|---|
 | `Clase 5 - Electrónica digital - YouTube` | te deja, por `clase` |
 | `Funny cat compilation - YouTube` | te corta |
-| `Grupo tarea Electrónica - WhatsApp` | te deja, por `tarea` |
+| `Grupo tarea Electrónica - WhatsApp Web` | te deja, por `tarea` |
 | `WhatsApp` a secas | te corta |
 
 Así una clase grabada o el grupo de la carrera siguen contando como trabajo.
 Agrégale los nombres de tus cursos.
+
+### Cómo escribir una regla
+
+Las dos listas aceptan tres formas. Importa más de lo que parece: buscar la
+palabra suelta hace que `steam` te corte cuando tu rama de git se llama
+`upstream-sync`, o `epic` cuando escribes "épica".
+
+| Forma | Qué hace |
+|---|---|
+| `instagram` | busca el texto donde sea. Solo para marcas que no chocan con nada |
+| `palabra:opera` | palabra completa. **No** casa con "operación" ni "cooperar" |
+| `proc=steamwebhelper` | nombre exacto del programa, ignora el título |
+| `proc~-win64-shipping` | parte del nombre del programa (pilla casi todo juego de Unreal) |
+
+Por eso Steam va como `proc=steamwebhelper` y no como `steam`.
+
+Hay una batería de casos que comprueba justo esto:
+
+```bash
+powershell -ExecutionPolicy Bypass -File Enfoque.ps1 -Pruebas
+```
 
 Cada bloque queda guardado en `historial.csv` por si quieres ver a qué horas
 rindes de verdad.

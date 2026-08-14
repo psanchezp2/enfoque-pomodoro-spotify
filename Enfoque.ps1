@@ -14,6 +14,7 @@ param(
     [string]$AppDir = '',   # carpeta de datos; la pasa Enfoque.exe. Vacio = junto al .ps1
     [string]$Capturas = '', # genera las imagenes del README en esa carpeta y sale
     [switch]$SelfTest,
+    [switch]$Pruebas,       # corre la bateria de casos de deteccion y sale
     [switch]$Demo
 )
 
@@ -31,7 +32,7 @@ $LogPath    = Join-Path $AppDir 'historial.csv'
 
 # Una sola instancia: dos copias a la vez se pelean por pausar y reanudar la
 # musica, y ademas confunden (crees que vigila la que ya cerraste).
-if (-not $SelfTest -and -not $Capturas) {
+if (-not $SelfTest -and -not $Capturas -and -not $Pruebas) {
     $script:Mutex = New-Object System.Threading.Mutex($false, 'Local\EnfoqueApp')
     if (-not $script:Mutex.WaitOne(0)) { exit 0 }
 }
@@ -103,32 +104,65 @@ $APPCOMMAND_PAUSE = 47
 # 2. Configuracion
 # ---------------------------------------------------------------------------
 $defaults = [ordered]@{
+    versionConfig               = 3   # sube cuando las listas cambien de fondo
     minutosEnfoque              = 25
     minutosDescanso             = 5
     minutosDescansoLargo        = 15
     bloquesAntesDeDescansoLargo = 4
     segundosAusente             = 90
-    segundosGraciaDistraccion   = 6
+    # Dos umbrales: parar el reloj es gratis y reversible, asi que va rapido.
+    # Tapar la pantalla si interrumpe, asi que espera a que sea de verdad.
+    segundosGraciaDistraccion   = 5
+    segundosAntesDeCortina      = 20
     controlarSpotify            = $true
     arrancarMusicaAlIniciar     = $true
     siempreAlFrente             = $true
-    modoEstricto                    = $true   # cortina a pantalla completa al distraerte
+    modoEstricto                = $true   # cortina a pantalla completa al distraerte
     minimizarABandeja           = $true
     ventanaX                    = -1
     ventanaY                    = -1
-    # Si el titulo de la ventana contiene alguna de estas, NO cuenta como
-    # distraccion aunque coincida con la lista negra.
+    # Ganan sobre la lista negra. Agrega los nombres de tus cursos.
     excepciones                 = @(
-        'clase','tutorial','curso','conferencia','laboratorio','practica',
-        'tarea','examen','proyecto','investigacion','documentacion',
-        'universidad','umg','ingenieria','electronica','calculo','fisica',
-        'programacion', 'stack overflow','github','moodle','classroom','drive'
+        'clase','tutorial','curso','conferencia','lecture','explicado',
+        'laboratorio','practica','tarea','examen','proyecto','investigacion',
+        'documentacion','universidad','umg','ingenieria','electronica',
+        'calculo','algebra','fisica','programacion','algoritmo','compilador',
+        'base de datos','estructura de datos',
+        'stack overflow','github','moodle','classroom','drive','wikipedia',
+        'freecodecamp','midudev','holamundo','3blue1brown','opencourseware'
     )
+    # Sintaxis: ver Test-Coincide. Sin prefijo = subcadena (solo para marcas que
+    # no colisionan con nada); palabra: = palabra completa; proc= / proc~ = por
+    # nombre de proceso.
     appsDistractoras            = @(
-        'youtube','tiktok','instagram','facebook','twitter','x.com','reddit',
-        'netflix','twitch','disney','prime video','whatsapp','telegram',
-        'discord','steam','epic games','roblox','minecraft','valorant',
-        'league of legends','9gag','pinterest','onlyfans','crunchyroll'
+        # redes
+        'instagram','tiktok','facebook','snapchat','pinterest','tumblr',
+        '9gag','twitter','bsky.app','reddit',
+        # video
+        'youtube','netflix','twitch','crunchyroll','disney+','hulu',
+        'dailymotion','prime video','palabra:hbo',
+        # juegos (casi todo por proceso: sus titulos son inservibles)
+        'proc=steamwebhelper','proc=epicgameslauncher','proc=eadesktop',
+        'proc=ubisoftconnect','proc=leagueclient','proc=riotclientservices',
+        'proc=r5apex','battle.net','league of legends',
+        'overwatch','apex legends','call of duty','halo infinite','roblox',
+        'fortnite','minecraft','valorant','pcsx2','balatro',
+        # mensajeria
+        'whatsapp','telegram','palabra:messenger','palabra:discord',
+        # foros y compras
+        '4chan','quora','forocoches','taringa','mercadolibre','mercado libre',
+        'aliexpress','shein','palabra:temu','palabra:ebay',
+        # noticias y deportes
+        'prensa libre','soy502','marca.com','palabra:espn',
+        # IA de entretenimiento (no de estudio)
+        'character.ai','character ai','janitorai','replika','crushon.ai',
+        # adultos
+        'pornhub','xvideos','xnxx','onlyfans','redtube','youporn',
+        'chaturbate','stripchat','brazzers','rule34','nhentai',
+        # Al final a proposito: casi todo juego hecho en Unreal termina asi.
+        # Cubre decenas de juegos sin nombrarlos, pero las reglas con nombre
+        # propio van antes para que la pantalla diga "fortnite" y no esto.
+        'proc~-win64-shipping'
     )
 }
 
@@ -145,6 +179,16 @@ function Import-Config {
             $viejo = $raw.PSObject.Properties['modoDuro']
             if ($viejo -and -not $raw.PSObject.Properties['modoEstricto']) {
                 $cfg['modoEstricto'] = $viejo.Value
+            }
+            # Las listas de la version 1 traian palabras que interrumpen
+            # trabajo real ('steam' casa con "upstream", 'x.com' con
+            # "linux.com"). Se reemplazan por las nuevas.
+            $v = 0
+            if ($raw.PSObject.Properties['versionConfig']) { $v = [int]$raw.versionConfig }
+            if ($v -lt 3) {
+                $cfg['appsDistractoras'] = $defaults['appsDistractoras']
+                $cfg['excepciones']      = $defaults['excepciones']
+                $cfg['versionConfig']    = 3
             }
         } catch {
             [System.Windows.MessageBox]::Show(
@@ -234,6 +278,29 @@ function Start-Music {
 # ---------------------------------------------------------------------------
 $script:LastExternalHwnd = [IntPtr]::Zero
 
+# Una regla puede escribirse de tres formas. Buscar la palabra suelta dentro de
+# "titulo + proceso" pegados era la causa de los peores falsos positivos:
+# 'steam' aparece en "upstream-sync", 'epic' en "epica", 'repo' en "repository".
+#
+#   instagram            -> subcadena en el titulo o en el proceso (marcas raras)
+#   palabra:opera        -> palabra completa; NO casa con "operacion" ni "cooperar"
+#   proc=steamwebhelper  -> nombre del proceso exacto; el titulo da igual
+#   proc~-win64-shipping -> subcadena del nombre del proceso (motores de juegos)
+function Test-Coincide([string]$regla, [string]$titulo, [string]$proc) {
+    $r = "$regla".Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($r)) { return $false }
+
+    if ($r.StartsWith('proc=')) { return $proc -eq $r.Substring(5) }
+    if ($r.StartsWith('proc~')) { return $proc.Contains($r.Substring(5)) }
+    if ($r.StartsWith('palabra:')) {
+        # \b de .NET ya trata acentos y ñ como letra, asi que "operacion" y
+        # "operación" quedan igual de protegidas.
+        $p = [regex]::Escape($r.Substring(8))
+        return [regex]::IsMatch("$titulo $proc", "\b$p\b")
+    }
+    return "$titulo $proc".Contains($r)
+}
+
 function Get-DistractionName {
     $h = [Win32Focus]::Foreground()
     if (-not [Win32Focus]::Alive($h)) { return $null }
@@ -255,20 +322,31 @@ function Get-DistractionName {
     $title = [Win32Focus]::WindowTitle($h)
     $proc  = ''
     try { $proc = (Get-Process -Id $wpid -ErrorAction SilentlyContinue).ProcessName } catch { }
-    $hay = ("$title $proc").ToLowerInvariant()
-    if ([string]::IsNullOrWhiteSpace($hay)) { return $null }
+    return Test-Distraccion $title $proc
+}
 
-    # Las excepciones ganan siempre: una clase grabada en YouTube o el grupo de
-    # la carrera en WhatsApp siguen siendo trabajo. Si el titulo de la ventana
-    # contiene una de estas palabras, no cuenta como distraccion.
+# Separada de la ventana a proposito, para poder probarla con casos inventados
+# (ver -Pruebas). Devuelve el nombre de lo que distrae, o $null si es trabajo.
+function Test-Distraccion([string]$titulo, [string]$proceso) {
+    $t = "$titulo".ToLowerInvariant()
+    $p = "$proceso".ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($t) -and [string]::IsNullOrWhiteSpace($p)) { return $null }
+
+    # Las excepciones ganan siempre y se miran primero: una clase grabada en
+    # YouTube o el grupo de la carrera en WhatsApp siguen siendo trabajo.
+    # Interrumpir a alguien que SI esta trabajando cuesta mucho mas caro que
+    # dejar pasar una distraccion.
     foreach ($e in $script:cfg.excepciones) {
-        if ([string]::IsNullOrWhiteSpace($e)) { continue }
-        if ($hay.Contains(([string]$e).ToLowerInvariant())) { return $null }
+        if (Test-Coincide $e $t $p) { return $null }
     }
 
     foreach ($k in $script:cfg.appsDistractoras) {
-        if ([string]::IsNullOrWhiteSpace($k)) { continue }
-        if ($hay.Contains(([string]$k).ToLowerInvariant())) { return ([string]$k) }
+        if (Test-Coincide $k $t $p) {
+            # sin el prefijo, para que se lea bien en pantalla
+            $n = "$k" -replace '^(proc[=~]|palabra:)', ''
+            if ($n.StartsWith('-')) { return 'un juego' }   # la regla generica
+            return $n
+        }
     }
     return $null
 }
@@ -354,6 +432,64 @@ function Get-Streak {
 }
 
 Update-LogSchema
+
+# ---------------------------------------------------------------------------
+# Bateria de casos:  Enfoque.ps1 -Pruebas
+# Cada caso es titulo, proceso y que se espera ($null = es trabajo, no molesta).
+# Los de "trabajo real" salen del informe de falsos positivos: son ventanas de
+# verdad que la version anterior interrumpia.
+# ---------------------------------------------------------------------------
+if ($Pruebas) {
+    $casos = @(
+        # --- trabajo real: NUNCA debe interrumpir ---
+        @('index.ts - upstream-sync - Visual Studio Code', 'code',        $null),
+        @('mi-repository - Visual Studio Code',            'code',        $null),
+        @('origin/main - Git',                             'git',         $null),
+        @('Epic ALIBI-123 - Jira',                         'chrome',      $null),
+        @('Sistema operativo - apuntes.docx',              'winword',     $null),
+        @('Redes neuronales CNN.pdf',                      'acrobat',     $null),
+        @('AWS Management Console - aws.amazon.com',       'chrome',      $null),
+        @('Steam turbine efficiency - Wikipedia',          'chrome',      $null),
+        @('Math.max() - MDN',                              'chrome',      $null),
+        @('Patriot Viper RGB',                             'patriotviper', $null),
+        @('colleague review',                              'chrome',      $null),
+        @('linux.com - The Linux Foundation',              'chrome',      $null),
+        @('Claude',                                        'claude',      $null),
+        @('Microsoft Teams',                               'ms-teams',    $null),
+        @('Lady Gaga - Judas',                             'spotify',     $null),
+        # --- excepciones: la lista blanca gana a la negra ---
+        @('Clase 5 - Electronica digital - YouTube',       'chrome',      $null),
+        @('Tutorial de SQL desde cero - YouTube',          'chrome',      $null),
+        @('(3) Grupo tarea Electronica - WhatsApp Web',    'chrome',      $null),
+        # --- distracciones: SI debe atrapar ---
+        @('(2) Instagram - Google Chrome',                 'chrome',      'instagram'),
+        @('WhatsApp',                                      'whatsapp.root', 'whatsapp'),
+        @('(76) WhatsApp',                                 'msedgewebview2', 'whatsapp'),
+        @('Funny cats compilation - YouTube',              'chrome',      'youtube'),
+        @('TikTok - Make Your Day',                        'chrome',      'tiktok'),
+        @('Netflix',                                       'chrome',      'netflix'),
+        @('Steam',                                         'steamwebhelper', 'steamwebhelper'),
+        @('Epic Games Launcher',                           'epicgameslauncher', 'epicgameslauncher'),
+        @('League of Legends',                             'leagueclient', 'leagueclient'),
+        @('Fortnite',                                      'fortniteclient-win64-shipping', 'fortnite')
+    )
+
+    $fallos = 0
+    foreach ($c in $casos) {
+        $obtenido = Test-Distraccion $c[0] $c[1]
+        $ok = ($obtenido -eq $c[2])
+        if (-not $ok) { $fallos++ }
+        $marca = if ($ok) { 'ok  ' } else { 'FALLA' }
+        $esp = if ($null -eq $c[2]) { 'trabajo' } else { $c[2] }
+        $obt = if ($null -eq $obtenido) { 'trabajo' } else { $obtenido }
+        $t = $c[0]; if ($t.Length -gt 44) { $t = $t.Substring(0, 44) }
+        if ($ok) { Write-Host ("{0} {1,-44} -> {2}" -f $marca, $t, $obt) }
+        else { Write-Host ("{0} {1,-44} -> {2}  (esperaba {3})" -f $marca, $t, $obt, $esp) }
+    }
+    Write-Host ''
+    Write-Host ("{0} casos, {1} fallos" -f $casos.Count, $fallos)
+    exit $(if ($fallos -gt 0) { 1 } else { 0 })
+}
 
 # ---------------------------------------------------------------------------
 # 6. Interfaz principal
@@ -796,7 +932,7 @@ function Update-Tick {
 
     if ($script:State -eq 'Focus') {
         $motivo = $null
-        $esDistraccion = $false
+        $cortina = $false
 
         $idle = [Win32Focus]::IdleSeconds()
         if ($idle -ge [int]$script:cfg.segundosAusente) {
@@ -805,9 +941,14 @@ function Update-Tick {
             $d = Get-DistractionName
             if ($d) {
                 if (-not $script:DistractionSince) { $script:DistractionSince = $now }
-                if (($now - $script:DistractionSince).TotalSeconds -ge [int]$script:cfg.segundosGraciaDistraccion) {
+                $seg = ($now - $script:DistractionSince).TotalSeconds
+                if ($seg -ge [int]$script:cfg.segundosGraciaDistraccion) {
                     $motivo = "Distraccion detectada: $d"
-                    $esDistraccion = $true
+                }
+                # La cortina espera mas: pasar de refilon por una app no es
+                # una recaida, y castigarlo mata la confianza en la herramienta.
+                if ($seg -ge [int]$script:cfg.segundosAntesDeCortina) {
+                    $cortina = $true
                     if (-not $script:DistractionCounted) {
                         $script:Distractions++
                         $script:DistractionCounted = $true
@@ -821,7 +962,7 @@ function Update-Tick {
 
         if ($motivo) {
             if (-not $script:AwayReason) { Enter-Away $motivo } else { $script:AwayReason = $motivo }
-            if ($esDistraccion) { Show-Overlay } else { Hide-Overlay }
+            if ($cortina) { Show-Overlay } else { Hide-Overlay }
             Update-Render
             return                      # el bloque NO avanza
         } elseif ($script:AwayReason) {
